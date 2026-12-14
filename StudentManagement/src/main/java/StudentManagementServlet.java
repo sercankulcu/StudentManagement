@@ -1,4 +1,8 @@
 import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -9,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.example.model.Student;
+import com.example.security.Passwords;
 
 import jakarta.servlet.ServletException;
 import jakarta.servlet.annotation.WebServlet;
@@ -17,33 +22,55 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 
+/**
+ * One servlet for the whole application. The "action" parameter selects what to do:
+ * POST signUp, signIn, logout, addStudent, deleteStudent, updateStudent;
+ * GET listStudents, listTop10Students.
+ */
 @WebServlet("/StudentManagementServlet")
 public class StudentManagementServlet extends HttpServlet {
     private static final long serialVersionUID = 1L;
-    private static final String DB_URL = "jdbc:sqlite:C:\\Users\\Sercan\\student.db";
 
+    private String dbUrl;
+
+    /**
+     * The database file is set by the "db.path" context parameter in web.xml. When it is not
+     * set, student.db in the user's home folder is used. SQLite creates the file if needed.
+     */
     @Override
     public void init() throws ServletException {
         super.init();
-        try (Connection connection = DriverManager.getConnection(DB_URL);
+        String configured = getServletContext().getInitParameter("db.path");
+        Path dbFile = (configured == null || configured.isBlank())
+                ? Paths.get(System.getProperty("user.home"), "student.db")
+                : Paths.get(configured);
+        dbUrl = "jdbc:sqlite:" + dbFile.toAbsolutePath();
+        log("Using database " + dbFile.toAbsolutePath());
+
+        try {
+            Class.forName("org.sqlite.JDBC");
+        } catch (ClassNotFoundException e) {
+            throw new ServletException("sqlite-jdbc is missing from WEB-INF/lib", e);
+        }
+
+        try (Connection connection = connect();
              Statement stmt = connection.createStatement()) {
-
-            String createUserTable = "CREATE TABLE IF NOT EXISTS users (" +
-                                      "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
-                                      "username TEXT UNIQUE NOT NULL, " +
-                                      "password TEXT NOT NULL)";
-
-            String createStudentTable = "CREATE TABLE IF NOT EXISTS students (" +
-                                         "student_number INTEGER PRIMARY KEY, " +
-                                         "name TEXT NOT NULL, " +
-                                         "surname TEXT NOT NULL, " +
-                                         "score REAL NOT NULL)";
-
-            stmt.execute(createUserTable);
-            stmt.execute(createStudentTable);
-        } catch (Exception e) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS users ("
+                    + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    + "username TEXT UNIQUE NOT NULL, "
+                    + "password TEXT NOT NULL)");
+            stmt.execute("CREATE TABLE IF NOT EXISTS students ("
+                    + "student_number INTEGER PRIMARY KEY, "
+                    + "name TEXT NOT NULL, "
+                    + "surname TEXT NOT NULL, "
+                    + "score REAL NOT NULL)");
+        } catch (SQLException e) {
             throw new ServletException("Database initialization failed", e);
         }
+    }
+
+    private Connection connect() throws SQLException {
+        return DriverManager.getConnection(dbUrl);
     }
 
     @Override
@@ -51,29 +78,16 @@ public class StudentManagementServlet extends HttpServlet {
             throws ServletException, IOException {
         String action = request.getParameter("action");
         try {
-            switch (action) {
-                case "signUp":
-                    signUp(request, response);
-                    break;
-                case "signIn":
-                    signIn(request, response);
-                    break;
-                case "logout":
-                    logout(request, response);
-                    break;
-                case "addStudent":
-                    addStudent(request, response);
-                    break;
-                case "deleteStudent":
-                    deleteStudent(request, response);
-                    break;
-                case "updateStudent":
-                    updateStudent(request, response);
-                    break;
-                default:
-                    response.sendRedirect("index.jsp");
+            switch (action == null ? "" : action) {
+                case "signUp" -> signUp(request, response);
+                case "signIn" -> signIn(request, response);
+                case "logout" -> logout(request, response);
+                case "addStudent" -> addStudent(request, response);
+                case "deleteStudent" -> deleteStudent(request, response);
+                case "updateStudent" -> updateStudent(request, response);
+                default -> response.sendRedirect("index.jsp");
             }
-        } catch (Exception e) {
+        } catch (SQLException e) {
             throw new ServletException(e);
         }
     }
@@ -82,159 +96,163 @@ public class StudentManagementServlet extends HttpServlet {
     protected void doGet(HttpServletRequest request, HttpServletResponse response)
             throws ServletException, IOException {
         String action = request.getParameter("action");
-
         try {
-            switch (action) {
-                case "listStudents":
-                    listStudents(request, response);
-                    break;
-                case "listTop10Students":
-                    listTop10Students(request, response);
-                    break;
-                default:
-                    response.sendRedirect("index.jsp");
+            switch (action == null ? "" : action) {
+                case "listStudents" -> listStudents(request, response, false);
+                case "listTop10Students" -> listStudents(request, response, true);
+                default -> response.sendRedirect("dashboard.jsp");
             }
-        } catch (Exception e) {
+        } catch (SQLException e) {
             throw new ServletException(e);
         }
     }
 
-    private void signUp(HttpServletRequest request, HttpServletResponse response) throws Exception {
+    private static void redirect(HttpServletResponse response, String page, String key, String text)
+            throws IOException {
+        response.sendRedirect(page + "?" + key + "=" + URLEncoder.encode(text, StandardCharsets.UTF_8));
+    }
+
+    private void signUp(HttpServletRequest request, HttpServletResponse response) throws IOException {
         String username = request.getParameter("username");
         String password = request.getParameter("password");
-
-        try (Connection connection = DriverManager.getConnection(DB_URL);
-             PreparedStatement ps = connection.prepareStatement("INSERT INTO users (username, password) VALUES (?, ?)");) {
-
-            ps.setString(1, username);
-            ps.setString(2, password);
+        if (username == null || username.isBlank() || password == null || password.length() < 6) {
+            redirect(response, "signUp.jsp", "error", "Choose a username and a password of at least 6 characters");
+            return;
+        }
+        try (Connection connection = connect();
+             PreparedStatement ps = connection.prepareStatement(
+                     "INSERT INTO users (username, password) VALUES (?, ?)")) {
+            ps.setString(1, username.trim());
+            ps.setString(2, Passwords.hash(password));
             ps.executeUpdate();
-            response.sendRedirect("index.jsp?message=Sign up successful");
-            System.out.println("sign up successful");
-
-        } catch (Exception e) {
-            response.sendRedirect("index.jsp?error=Sign up failed");
+            redirect(response, "index.jsp", "message", "Sign up successful, you can sign in now");
+        } catch (SQLException e) {
+            redirect(response, "signUp.jsp", "error", "This username is already taken");
         }
     }
 
-    private void signIn(HttpServletRequest request, HttpServletResponse response) throws Exception {
+    private void signIn(HttpServletRequest request, HttpServletResponse response)
+            throws IOException, SQLException {
         String username = request.getParameter("username");
         String password = request.getParameter("password");
-        
-        try (Connection connection = DriverManager.getConnection(DB_URL);
-             PreparedStatement ps = connection.prepareStatement("SELECT * FROM users WHERE username = ? AND password = ?");) {
-
-            ps.setString(1, username);
-            ps.setString(2, password);
-            ResultSet rs = ps.executeQuery();
-
-            if (rs.next()) {
-                HttpSession session = request.getSession();
-                session.setAttribute("username", username);
-                response.sendRedirect("dashboard.jsp");
-            } else {
-                response.sendRedirect("index.jsp?error=Invalid credentials");
+        try (Connection connection = connect();
+             PreparedStatement ps = connection.prepareStatement(
+                     "SELECT password FROM users WHERE username = ?")) {
+            ps.setString(1, username == null ? "" : username.trim());
+            try (ResultSet rs = ps.executeQuery()) {
+                if (password != null && rs.next() && Passwords.verify(password, rs.getString("password"))) {
+                    HttpSession old = request.getSession(false);
+                    if (old != null) {
+                        old.invalidate(); // new session id after sign-in
+                    }
+                    request.getSession(true).setAttribute("username", username.trim());
+                    response.sendRedirect("dashboard.jsp");
+                } else {
+                    redirect(response, "index.jsp", "error", "Invalid username or password");
+                }
             }
         }
     }
 
     private void logout(HttpServletRequest request, HttpServletResponse response) throws IOException {
-        HttpSession session = request.getSession();
-        session.invalidate();
-        response.sendRedirect("index.jsp");
+        HttpSession session = request.getSession(false);
+        if (session != null) {
+            session.invalidate();
+        }
+        redirect(response, "index.jsp", "message", "You have signed out");
     }
 
-    private void addStudent(HttpServletRequest request, HttpServletResponse response) throws Exception {
-        int studentNumber = Integer.parseInt(request.getParameter("studentNumber"));
+    /** Reads the student form; returns null and redirects with an error when a field is wrong. */
+    private Student readStudent(HttpServletRequest request, HttpServletResponse response, String page)
+            throws IOException {
         String name = request.getParameter("name");
         String surname = request.getParameter("surname");
-        double score = Double.parseDouble(request.getParameter("score"));
+        try {
+            int number = Integer.parseInt(request.getParameter("studentNumber").trim());
+            double score = Double.parseDouble(request.getParameter("score").trim());
+            if (number <= 0 || name == null || name.isBlank() || surname == null || surname.isBlank()
+                    || score < 0 || score > 100) {
+                throw new IllegalArgumentException();
+            }
+            return new Student(String.valueOf(number), name.trim(), surname.trim(), score);
+        } catch (RuntimeException e) {
+            redirect(response, page, "error",
+                    "Enter a positive student number, a name, a surname and a score from 0 to 100");
+            return null;
+        }
+    }
 
-        try (Connection connection = DriverManager.getConnection(DB_URL);
-             PreparedStatement ps = connection.prepareStatement("INSERT INTO students (student_number, name, surname, score) VALUES (?, ?, ?, ?)");) {
+    private void addStudent(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        Student s = readStudent(request, response, "addStudent.jsp");
+        if (s == null) {
+            return;
+        }
+        try (Connection connection = connect();
+             PreparedStatement ps = connection.prepareStatement(
+                     "INSERT INTO students (student_number, name, surname, score) VALUES (?, ?, ?, ?)")) {
+            ps.setInt(1, Integer.parseInt(s.getStudentNumber()));
+            ps.setString(2, s.getName());
+            ps.setString(3, s.getSurname());
+            ps.setDouble(4, s.getScore());
+            ps.executeUpdate();
+            redirect(response, "dashboard.jsp", "message", "Student added");
+        } catch (SQLException e) {
+            redirect(response, "addStudent.jsp", "error",
+                    "A student with number " + s.getStudentNumber() + " already exists");
+        }
+    }
 
+    private void deleteStudent(HttpServletRequest request, HttpServletResponse response)
+            throws IOException, SQLException {
+        int studentNumber;
+        try {
+            studentNumber = Integer.parseInt(request.getParameter("studentNumber"));
+        } catch (RuntimeException e) {
+            redirect(response, "dashboard.jsp", "error", "Unknown student");
+            return;
+        }
+        try (Connection connection = connect();
+             PreparedStatement ps = connection.prepareStatement(
+                     "DELETE FROM students WHERE student_number = ?")) {
             ps.setInt(1, studentNumber);
-            ps.setString(2, name);
-            ps.setString(3, surname);
-            ps.setDouble(4, score);
             ps.executeUpdate();
-            response.sendRedirect("dashboard.jsp?message=Student added successfully");
         }
+        response.sendRedirect("StudentManagementServlet?action=listStudents");
     }
 
-    private void deleteStudent(HttpServletRequest request, HttpServletResponse response) throws Exception {
-        int studentNumber = Integer.parseInt(request.getParameter("studentNumber"));
-
-        try (Connection connection = DriverManager.getConnection(DB_URL);
-             PreparedStatement ps = connection.prepareStatement("DELETE FROM students WHERE student_number = ?");) {
-
-            ps.setInt(1, studentNumber);
-            ps.executeUpdate();
-            response.sendRedirect("dashboard.jsp?message=Student deleted successfully");
+    private void updateStudent(HttpServletRequest request, HttpServletResponse response)
+            throws IOException, SQLException {
+        Student s = readStudent(request, response, "dashboard.jsp");
+        if (s == null) {
+            return;
         }
+        try (Connection connection = connect();
+             PreparedStatement ps = connection.prepareStatement(
+                     "UPDATE students SET name = ?, surname = ?, score = ? WHERE student_number = ?")) {
+            ps.setString(1, s.getName());
+            ps.setString(2, s.getSurname());
+            ps.setDouble(3, s.getScore());
+            ps.setInt(4, Integer.parseInt(s.getStudentNumber()));
+            ps.executeUpdate();
+        }
+        response.sendRedirect("StudentManagementServlet?action=listStudents");
     }
 
-    private void updateStudent(HttpServletRequest request, HttpServletResponse response) throws Exception {
-        int studentNumber = Integer.parseInt(request.getParameter("studentNumber"));
-        String name = request.getParameter("name");
-        String surname = request.getParameter("surname");
-        double score = Double.parseDouble(request.getParameter("score"));
-
-        try (Connection connection = DriverManager.getConnection(DB_URL);
-             PreparedStatement ps = connection.prepareStatement("UPDATE students SET name = ?, surname = ?, score = ? WHERE student_number = ?");) {
-
-            ps.setString(1, name);
-            ps.setString(2, surname);
-            ps.setDouble(3, score);
-            ps.setInt(4, studentNumber);
-            ps.executeUpdate();
-            response.sendRedirect("dashboard.jsp?message=Student updated successfully");
-        }
-    }
-
-    private void listStudents(HttpServletRequest request, HttpServletResponse response) throws Exception {
-    	
-    	List<Student> students = new ArrayList<>();
-        // SQLite veritabanından öğrenci bilgilerini çekin
-
-        try (Connection connection = DriverManager.getConnection(DB_URL);
+    private void listStudents(HttpServletRequest request, HttpServletResponse response, boolean top10)
+            throws ServletException, IOException, SQLException {
+        String sql = top10
+                ? "SELECT * FROM students ORDER BY score DESC LIMIT 10"
+                : "SELECT * FROM students ORDER BY student_number";
+        List<Student> students = new ArrayList<>();
+        try (Connection connection = connect();
              Statement stmt = connection.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT * FROM students");) {
-
+             ResultSet rs = stmt.executeQuery(sql)) {
             while (rs.next()) {
-            	String studentNumber = rs.getString("student_number");
-                String name = rs.getString("name");
-                String surname = rs.getString("surname");
-                double score = rs.getDouble("score");
-                students.add(new Student(studentNumber, name, surname, score));
+                students.add(new Student(rs.getString("student_number"), rs.getString("name"),
+                        rs.getString("surname"), rs.getDouble("score")));
             }
-        } catch (SQLException e) {
-            e.printStackTrace();
         }
-
-        request.setAttribute("students", students);
-        request.getRequestDispatcher("students.jsp").forward(request, response);
-    }
-
-    private void listTop10Students(HttpServletRequest request, HttpServletResponse response) throws Exception {
-        List<Student> topStudents = new ArrayList<>();
-
-        try (Connection connection = DriverManager.getConnection(DB_URL);
-             Statement stmt = connection.createStatement();
-             ResultSet rs = stmt.executeQuery("SELECT * FROM students ORDER BY score DESC LIMIT 10");) {
-
-        	while (rs.next()) {
-            	String studentNumber = rs.getString("student_number");
-                String name = rs.getString("name");
-                String surname = rs.getString("surname");
-                double score = rs.getDouble("score");
-                topStudents.add(new Student(studentNumber, name, surname, score));
-            }
-        } catch (SQLException e) {
-            e.printStackTrace();
-        }
-
-        request.setAttribute("topStudents", topStudents);
-        request.getRequestDispatcher("topStudents.jsp").forward(request, response);
+        request.setAttribute(top10 ? "topStudents" : "students", students);
+        request.getRequestDispatcher(top10 ? "topStudents.jsp" : "students.jsp").forward(request, response);
     }
 }

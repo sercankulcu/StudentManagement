@@ -110,3 +110,24 @@ table th {
 .button:hover {
     background-color: #4cae4c;
 }
+.message, .error {
+    width: 300px;
+    margin: 10px auto;
+    padding: 10px 20px;
+    border-radius: 8px;
+    text-align: center;
+}
+
+.message {
+    background: #dff0d8;
+    color: #2b542c;
+}
+
+.error {
+    background: #f2dede;
+    color: #a94442;
+}
+
+.center {
+    text-align: center;
+}

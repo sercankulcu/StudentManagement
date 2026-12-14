@@ -1,0 +1,12 @@
+# Eclipse build output and server settings (each user creates their own)
+StudentManagement/build/
+StudentManagement/src/main/webapp/WEB-INF/classes/
+Servers/
+.metadata/
+
+# SQLite database files
+*.db
+
+# OS / editor
+.DS_Store
+Thumbs.db
