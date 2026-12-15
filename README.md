@@ -4,8 +4,7 @@
 ![Jakarta EE](https://img.shields.io/badge/Jakarta%20Servlet-6.0-orange)
 ![Tomcat](https://img.shields.io/badge/Tomcat-10.1-yellow)
 
-A small web application written for a lecture, to show how a Java web application is put
-together: JSP pages for the views, one servlet for the actions, a filter for sign-in, and an
+A small web application that shows how a Java web application is put together: JSP pages for the views, one servlet for the actions, a filter for sign-in, and an
 SQLite database through JDBC. Users sign up and sign in, then add, list, update and delete
 students and see the ten highest scores.
 
@@ -79,7 +78,7 @@ file, set the `db.path` parameter in `WEB-INF/web.xml`:
 </context-param>
 ```
 
-Accounts created with the first version of the project (December 2024) stored passwords as plain
+Accounts created with the earlier version of the project stored passwords as plain
 text and cannot sign in any more; sign up again, or delete the old `student.db`.
 
 ## Exercises
@@ -91,6 +90,11 @@ Ideas for students who want to extend the project:
 3. Add pagination to the student list (20 students per page).
 4. Split the servlet into a `StudentDao` class for the SQL and a thin servlet for the HTTP part.
 5. Allow only the user who added a student to change or delete that student.
+
+## History
+
+The first version was a course assignment during my bachelor's studies in Computer Engineering
+at Hacettepe University. It now runs on current Java and Tomcat and is used as a teaching example.
 
 ## License
 
